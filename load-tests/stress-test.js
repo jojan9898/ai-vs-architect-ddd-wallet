@@ -88,7 +88,6 @@ export function teardown(setupData) {
 
 export function handleSummary(data) {
   return {
-    'load-tests/last-run-summary.json': JSON.stringify(data, null, 2),
     stdout: textSummary(data),
   };
 }

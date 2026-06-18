@@ -28,7 +28,6 @@ public class CuentaJpaEntity {
         this.id = id;
         this.titular = titular;
         this.saldo = saldo;
-        this.version = 0L;
     }
 
     public Long getId() {
