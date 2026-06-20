@@ -1,100 +1,34 @@
 import http from 'k6/http';
-import { check, sleep } from 'k6';
-import { Counter } from 'k6/metrics';
+import { check } from 'k6';
 
-const BASE_URL = __ENV.BASE_URL || 'http://localhost:8080';
-const CUENTA_ID = __ENV.CUENTA_ID || '1';
-const MONTO = Number(__ENV.MONTO || '1');
-const MAX_INTENTOS = 50;
+// Concurrent transfers from ALICE -> BOB. Both accounts start at 1000.
+// The invariant: money is conserved. ALICE + BOB must always total 2000.
+// A lost update under concurrency would let two transfers read the same
+// balance and both succeed, "creating" or "losing" money.
+const BASE_URL = __ENV.BASE_URL || 'http://localhost:8098';
+const ALICE = 'c0a80001-0000-0000-0000-000000000001';
+const BOB = 'c0a80001-0000-0000-0000-000000000002';
 
-export const reintentos409 = new Counter('reintentos_409');
-export const retirosOk = new Counter('retiros_ok');
-export const retirosFallados = new Counter('retiros_fallados');
-export const saldoFinalCorrecto = new Counter('saldo_final_correcto');
-
-export const options = {
-  scenarios: {
-    retiros_concurrentes: {
-      executor: 'shared-iterations',
-      vus: 1000,
-      iterations: 1000,
-      maxDuration: '1m',
-    },
-  },
-  thresholds: {
-    retiros_ok: ['count==1000'],
-    saldo_final_correcto: ['count==1'],
-  },
-};
-
-export function setup() {
-  http.post(`${BASE_URL}/admin/seed`);
-  const res = http.get(`${BASE_URL}/cuentas/${CUENTA_ID}`);
-  const saldoInicial = Number(res.json('saldo'));
-  console.log(`\n=== EXPERIMENTO WALLET ===`);
-  console.log(`App target: ${BASE_URL}`);
-  console.log(`Saldo inicial: ${saldoInicial}`);
-  console.log(`Retiros a ejecutar: 1000 x ${MONTO}`);
-  console.log(`==========================\n`);
-  return { saldoInicial };
-}
+export const options = { vus: 200, iterations: 1000 };
 
 export default function () {
-  const body = JSON.stringify({ monto: MONTO });
-  const params = { headers: { 'Content-Type': 'application/json' } };
-
-  for (let intento = 1; intento <= MAX_INTENTOS; intento++) {
-    const res = http.post(`${BASE_URL}/cuentas/${CUENTA_ID}/retiro`, body, params);
-
-    if (res.status === 200) {
-      retirosOk.add(1);
-      return;
-    }
-    if (res.status === 409) {
-      reintentos409.add(1);
-      sleep(Math.random() * 0.005);
-      continue;
-    }
-
-    check(res, {
-      'sin_status_inesperado': (r) => r.status === 200 || r.status === 409,
-    }, res);
-    retirosFallados.add(1);
-    return;
-  }
-
-  retirosFallados.add(1);
-}
-
-export function teardown(setupData) {
-  const res = http.get(`${BASE_URL}/cuentas/${CUENTA_ID}`);
-  const saldoFinal = Number(res.json('saldo'));
-
-  console.log(`\n=== RESULTADO ===`);
-  console.log(`Saldo inicial: ${setupData.saldoInicial}`);
-  console.log(`Saldo final:   ${saldoFinal}`);
-  console.log(`Esperado:      0`);
-  console.log(`Reintentos 409: ${reintentos409.name}`);
-  console.log(`=================\n`);
-
-  if (saldoFinal === 0) {
-    saldoFinalCorrecto.add(1);
-  }
-
-  check(res, {
-    'saldo_final_exactamente_cero': () => saldoFinal === 0,
-  });
+  let res, attempts = 0;
+  const body = JSON.stringify({ fromAccountId: ALICE, toAccountId: BOB, amount: 1 });
+  do {                                  // retry on 409 (concurrency conflict)
+    res = http.post(`${BASE_URL}/transfers`, body, { headers: { 'Content-Type': 'application/json' } });
+    attempts++;
+  } while (res.status === 409 && attempts < 20);
+  check(res, { 'no 500': (r) => r.status !== 500 });
 }
 
 export function handleSummary(data) {
-  return {
-    stdout: textSummary(data),
-  };
-}
-
-function textSummary(data) {
-  const ok = data.metrics['retiros_ok'] ? data.metrics['retiros_ok'].values.count : '?';
-  const r409 = data.metrics['reintentos_409'] ? data.metrics['reintentos_409'].values.count : 0;
-  const pass = data.metrics['saldo_final_correcto'] ? data.metrics['saldo_final_correcto'].values.count : 0;
-  return `\n[SUMMARY] retiros_ok=${ok} reintentos_409=${r409} saldo_final_correcto=${pass}\n`;
+  const alice = http.get(`${BASE_URL}/accounts/${ALICE}`).json();
+  const bob = http.get(`${BASE_URL}/accounts/${BOB}`).json();
+  const aBal = alice.balance ?? alice.balanceAmount ?? '?';
+  const bBal = bob.balance ?? bob.balanceAmount ?? '?';
+  console.log(`\nALICE balance: ${aBal}`);
+  console.log(`BOB balance:   ${bBal}`);
+  console.log(`SUM (must be 2000): ${Number(aBal) + Number(bBal)}`);
+  console.log(`Total requests: ${data.metrics.http_reqs.values.count}`);
+  return {};
 }

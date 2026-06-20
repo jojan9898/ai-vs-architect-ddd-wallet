@@ -1,21 +1,15 @@
 spring:
-  application:
-    name: wallet-ddd
   datasource:
-    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/wallet_ddd}
-    username: ${SPRING_DATASOURCE_USERNAME:postgres}
-    password: ${SPRING_DATASOURCE_PASSWORD:postgres}
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5433/walletdb}
+    username: ${SPRING_DATASOURCE_USERNAME:wallet}
+    password: ${SPRING_DATASOURCE_PASSWORD:wallet}
   jpa:
     hibernate:
       ddl-auto: update
-    open-in-view: false
     properties:
       hibernate:
-        format_sql: true
-
-server:
-  port: ${SERVER_PORT:8080}
-
-logging:
-  level:
-    com.wallet: INFO
+        jdbc:
+          time_zone: UTC
+  jackson:
+    serialization:
+      write-durations-as-timestamps: false

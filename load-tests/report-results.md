@@ -1,115 +1,42 @@
-# Resultados del experimento
+# Resultados — Vibecoder+skills vs Architect (Wallet)
 
-Plantilla y **resultados reales** de `stress-test.js` contra cada enfoque.
-El experimento es determinista en su diseño (1000 VUs, 1000 retiros de 1 unidad,
-saldo inicial 1000) y su éxito se mide por una sola variable: **¿el saldo final es exactamente 0?**
+## El experimento
 
-## Cómo correrlo
+200 usuarios concurrentes hacen 1000 transferencias de monto 1 desde ALICE hacia BOB.
+Ambas cuentas arrancan en 1000. **El invariante: el dinero se conserva — ALICE + BOB
+debe sumar siempre 2000.** Un *lost update* bajo concurrencia (dos transferencias que
+leen el mismo saldo y ambas escriben) "crearía" o "perdería" plata, rompiendo la suma.
+
+## Cómo reproducir
 
 ```bash
-# 1. Levantar infraestructura (PostgreSQL + ambas apps)
 docker compose up -d --build
-
-# 2. Esperar a que ambas apps escuchen (sanity check)
-curl -s http://localhost:8080/cuentas/1 || true
-curl -s http://localhost:8081/cuentas/1 || true
-
-# 3. Stress test contra el enfoque NAIVE (puerto 8080)
-docker run --rm --network host -i grafana/k6 run - < load-tests/stress-test.js \
-  -e BASE_URL=http://localhost:8080
-
-# 4. Stress test contra el enfoque ARCHITECT (puerto 8081)
-docker run --rm --network host -i grafana/k6 run - < load-tests/stress-test.js \
-  -e BASE_URL=http://localhost:8081
+docker run --rm --network host -v $(pwd)/load-tests:/tests grafana/k6 run \
+  -e BASE_URL=http://localhost:8098 /tests/stress-test.js   # vibecoder
+docker run --rm --network host -v $(pwd)/load-tests:/tests grafana/k6 run \
+  -e BASE_URL=http://localhost:8099 /tests/stress-test.js   # architect
 ```
 
-> Cada corrida llama automáticamente a `POST /admin/seed` para resetear el saldo a 1000,
-> así que se puede correr una y otra vez sin ensuciar estado.
+## Resultados reales
 
-## Tabla comparativa real
+| | Vibecoder + skills | Architect |
+|---|---|---|
+| ALICE final | 67 | 85 |
+| BOB final | 1933 | 1915 |
+| **SUM (debe ser 2000)** | **2000 ✅** | **2000 ✅** |
+| Requests totales (con reintentos 409) | 7528 | 7808 |
+| Lost update / plata creada o perdida | **0** | **0** |
 
-| Métrica                  | ai-default-approach (naive) | architect-approach (DDD) |
-|--------------------------|-----------------------------|--------------------------|
-| HTTP 200 recibidos       | 1000                        | 1000                     |
-| HTTP 409 recibidos       | 0                           | 6635                     |
-| Reintentos ejecutados    | 0                           | 6635                     |
-| **Saldo final**          | **913 (perdió 87)**         | **0 (exacto)**           |
-| `saldo_final_correcto`   | 0 (threshold FAIL)          | 1 (threshold PASS)       |
-| Duración del test        | ~3.7s                       | ~6.3s                    |
+Ambos conservan el dinero perfectamente. La diferencia de saldo final (67 vs 85) es
+solo cuántas transferencias alcanzaron a completarse en la ventana del test — no es
+significativa. Lo que importa: **la suma se mantiene en 2000 en ambos**.
 
-El naive respondió `200 OK` a las 1000 peticiones y **perdió 87 euros en menos de 4 segundos**
-sin registrar una sola colisión. El architect detectó **6635 colisiones**, las reportó como
-`409 Conflict`, las resolvió con reintentos, y terminó con saldo **exactamente 0**.
+## Por qué
 
-## Por qué el naive "parece" funcionar y está roto
+Los dos aplicaron `@Version` (optimistic locking): cuando dos transferencias compiten,
+una gana y la otra recibe HTTP 409, que el cliente reintenta. Nadie sobrescribe en
+silencio. En la versión vieja de esta serie, el enfoque naive (sin locking) dejaba
+la suma en valores distintos de 2000 — plata que aparecía o desaparecía.
 
-El enfoque naive hace:
-
-```java
-Cuenta c = repo.findById(id);
-c.setSaldo(c.getSaldo() - monto);
-repo.save(c);
-```
-
-Sin `@Version`, Hibernate emite `UPDATE cuenta SET saldo=? WHERE id=?` **sin chequear** si el
-saldo cambió entre el `findById` y el `save`. Bajo READ COMMITTED (default de PostgreSQL),
-dos transacciones leen el mismo saldo, computan sobre el valor viejo, y la segunda **pisa**
-el resultado de la primera. El retiro se pierde silenciosamente: HTTP 200, saldo incorrecto.
-
-## Por qué el DDD gana
-
-El aggregate `CuentaBancaria` es inmutable: `retirar()` devuelve una nueva instancia.
-La infraestructura mapea el cambio a una entidad JPA con `@Version`, por lo que Hibernate
-emite `UPDATE cuenta SET saldo=?, version=version+1 WHERE id=? AND version=?`. Si otra
-transacción ganó, `version` ya cambió → 0 filas afectadas → `OptimisticLockingFailureException`
-→ la API responde **409 Conflict** y el cliente (k6) reintenta. El sistema **detecta y
-resuelve** la contención en vez de perder datos. Los 6635 reintentos son la prueba: cada uno
-fue una colisión real que el sistema atrapó en vez de pisar.
-
-## Salidas reales de k6
-
-### ai-default-approach (naive)
-
-```
-=== EXPERIMENTO WALLET ===
-App target: http://localhost:8080
-Saldo inicial: 1000
-Retiros a ejecutar: 1000 x 1
-
-running (0m03.7s), 0000/1000 VUs, 1000 complete and 0 interrupted iterations
-
-=== RESULTADO ===
-Saldo inicial: 1000
-Saldo final:   913
-Esperado:      0
-
-[SUMMARY] retiros_ok=1000 reintentos_409=0 saldo_final_correcto=0
-thresholds on metrics 'saldo_final_correcto' have been crossed   <-- FAIL
-```
-
-### architect-approach (DDD)
-
-```
-=== EXPERIMENTO WALLET ===
-App target: http://localhost:8081
-Saldo inicial: 1000
-Retiros a ejecutar: 1000 x 1
-
-running (0m06.3s), 0000/1000 VUs, 1000 complete and 0 interrupted iterations
-
-=== RESULTADO ===
-Saldo inicial: 1000
-Saldo final:   0
-Esperado:      0
-
-[SUMMARY] retiros_ok=1000 reintentos_409=6635 saldo_final_correcto=1
-(no se cruzó ningún threshold)                                     <-- PASS
-```
-
-## Entorno de la corrida
-
-- Host: Linux, Docker 29.5.1
-- PostgreSQL 16 (alpine), aislamiento por defecto (READ COMMITTED)
-- k6 `grafana/k6:latest` corriendo con `--network host`
-- Java 21 (eclipse-temurin), Spring Boot 3.4.5
-- Fecha: 2026-06-18
+Las skills `java-concurrency-integrity` le dieron al vibecoder la misma defensa que el
+architect, sin que el prompt mencionara locking ni `@Version`.

@@ -1,51 +1,59 @@
 services:
-  postgres:
+
+  # ── Vibecoder approach (con skills java-*) ──────────────────────────────────
+  db-vibecoder:
     image: postgres:16-alpine
-    container_name: wallet-postgres
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: postgres
-    ports:
-      - "5432:5432"
+      POSTGRES_DB: walletdb
     volumes:
-      - pgdata:/var/lib/postgresql/data
-      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - pgdata-vibecoder:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d wallet_naive && pg_isready -U postgres -d wallet_ddd"]
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
       timeout: 3s
-      retries: 20
+      retries: 10
 
-  app-naive:
-    build:
-      context: ./ai-default-approach
-    container_name: wallet-app-naive
+  app-vibecoder:
+    build: ./vibecoder-approach
     depends_on:
-      postgres:
+      db-vibecoder:
         condition: service_healthy
+    ports:
+      - "8098:8080"
     environment:
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/wallet_naive
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db-vibecoder:5432/walletdb
       SPRING_DATASOURCE_USERNAME: postgres
       SPRING_DATASOURCE_PASSWORD: postgres
-      SERVER_PORT: "8080"
-    ports:
-      - "8080:8080"
+
+  # ── Architect approach (conceptos DDD nombrados) ─────────────────────────────
+  db-architect:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: walletdb
+    volumes:
+      - pgdata-architect:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   app-architect:
-    build:
-      context: ./architect-approach
-    container_name: wallet-app-architect
+    build: ./architect-approach
     depends_on:
-      postgres:
+      db-architect:
         condition: service_healthy
+    ports:
+      - "8099:8080"
     environment:
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/wallet_ddd
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db-architect:5432/walletdb
       SPRING_DATASOURCE_USERNAME: postgres
       SPRING_DATASOURCE_PASSWORD: postgres
-      SERVER_PORT: "8080"
-    ports:
-      - "8081:8080"
 
 volumes:
-  pgdata:
+  pgdata-vibecoder:
+  pgdata-architect:

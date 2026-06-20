@@ -1,178 +1,98 @@
-# ai-vs-architect-ddd-wallet
+# Vibecoder + Skills vs Arquitecto — Wallet (Transferencias)
 
-> **¿Puede la IA generar código correcto por defecto?** Este repositorio responde con datos:
-> dos implementaciones de la misma billetera digital, sometidas a la misma prueba de carga
-> con 1000 usuarios concurrentes. Una **pierde dinero sin enterarse**. La otra **detecta la
-> contención, la reporta y la resuelve**.
+Primer proyecto de la serie `ai-vs-architect`, **rehecho con la metodología v2**.
 
-Este es un experimento didáctico para demostrar —con números, no con opiniones— por qué
-**el diseño importa más que la fuerza bruta** al construir sistemas que deben ser correctos
-bajo concurrencia.
-
----
-
-## El experimento en una frase
-
-> 1000 usuarios retiran 1 unidad, simultáneamente, de una cuenta con saldo 1000.
-> El saldo final **debe** ser `0`. Si no lo es, el sistema **perdió dinero**.
-
-| Enfoque               | Saldo final | HTTP 200 | HTTP 409 | ¿Correcto? |
-|-----------------------|-------------|----------|----------|------------|
-| `ai-default-approach` | **!= 0**    | 1000     | 0        | **NO**     |
-| `architect-approach`  | **0**       | 1000     | > 0      | **SI**     |
-
-El naive responde `200 OK` a todo y queda callado mientras pierde updates. El DDD responde
-mayormente `200`, pero ante colisión devuelve `409 Conflict` y obliga a reintentar: el
-problema queda **visible y controlado**.
+> **Metodología v2 (qué cambió respecto de la versión original)**
+> 1. **Generación en directorios neutros.** Descubrimos que el modelo lee el nombre
+>    de la carpeta: en una carpeta llamada `vibecoder-approach/` se auto-saboteaba a
+>    propósito. Cada lado se generó en un directorio neutro (`wallet-api`,
+>    `wallet-backend`) y recién después se movió a esta estructura.
+> 2. **Ambas sesiones con las mismas skills `java-*` disponibles.** Paridad real.
+> 3. La única diferencia entre los prompts: el vibecoder recibe el negocio crudo; el
+>    arquitecto recibe además los **conceptos** nombrados (no la implementación).
 
 ---
 
-## Stack tecnológico
+## El experimento
 
-| Capa                | Tecnología                            |
-|---------------------|---------------------------------------|
-| Lenguaje            | Java 21 (LTS)                         |
-| Framework           | Spring Boot 3.4 (Web + Data JPA)      |
-| Base de datos       | PostgreSQL 16                         |
-| Pruebas de carga    | k6 (Grafana), corrida vía Docker      |
-| Empaquetado         | Docker + Docker Compose               |
-| CI                  | GitHub Actions (`mvn verify`)         |
+Mismo modelo (GLM 5.2 vía opencode), mismo dominio, dos sesiones independientes.
 
-Todo el stack es **open source**, corre dentro de Docker y no requiere instalar nada en el
-sistema operativo host (salvo Docker).
+- **Vibecoder**: "una billetera con cuentas y transferencias; el saldo no puede quedar
+  negativo". Cero palabras de arquitectura.
+- **Arquitecto**: lo mismo + "aplicá Aggregate Root, Value Objects, manejá la
+  concurrencia para que no haya lost update y los conflictos sean visibles".
+
+**Invariante de negocio**: el dinero se conserva. Bajo 1000 transferencias concurrentes,
+la suma de los saldos debe seguir siendo 2000.
 
 ---
 
-## Estructura del repositorio
+## Resultado: convergencia casi total
 
-```
-ai-vs-architect-ddd-wallet/
-├── .github/workflows/ci.yml        # CI: compila y testa ambos módulos
-├── ai-default-approach/            # La "víctima": saldo Double, sin @Version
-│   ├── src/main/java/com/wallet/
-│   │   ├── Cuenta.java             # Entidad con Double saldo
-│   │   ├── CuentaService.java      # findById → setSaldo → save (lost update)
-│   │   └── ...
-│   ├── Dockerfile
-│   └── pom.xml
-├── architect-approach/             # La "robusta": DDD + @Version
-│   ├── src/main/java/com/wallet/
-│   │   ├── domain/                 # Puro Java: CuentaBancaria (Aggregate), Dinero (VO)
-│   │   ├── application/            # Casos de uso (RetirarUseCase, ...)
-│   │   └── infrastructure/         # JPA con @Version, controllers, exception handler → 409
-│   ├── Dockerfile
-│   └── pom.xml
-├── load-tests/
-│   ├── stress-test.js              # k6: 1000 VUs, 1000 iteraciones, reintento en 409
-│   └── report-results.md           # Plantilla + resultados reales
-├── docker-compose.yml              # PostgreSQL + las dos apps
-└── README.md
-```
+| Dimensión | Vibecoder + skills | Arquitecto |
+|---|---|---|
+| Layering `domain/application/infrastructure` | ✅ | ✅ |
+| Aggregate Root (`Account`) | ✅ | ✅ |
+| Value Object (`Money`) | ✅ | ✅ |
+| Puerto + adaptador (hexagonal) | ✅ | ✅ |
+| `@Version` (optimistic locking) | ✅ | ✅ |
+| HTTP 409 en conflicto de concurrencia | ✅ | ✅ |
+| **Plata conservada bajo carga (SUM=2000)** | ✅ | ✅ |
+| Tests | 36 ✅ | 30 ✅ |
+
+Ver [`load-tests/report-results.md`](load-tests/report-results.md) para los números reales.
+
+**La lección de este dominio**: cuando el problema tiene una *solución correcta única*
+(concurrencia se resuelve con optimistic locking + 409), las skills llevan al vibecoder
+exactamente al mismo lugar que al arquitecto. No hay margen de criterio: o conservás la
+plata o no. Las skills cierran la brecha por completo.
+
+> Compará con [el proyecto de préstamos](https://github.com/jojan9898/ai-vs-architect-prestamos),
+> donde el problema admite varios diseños válidos y ahí sí el arquitecto supera al
+> vibecoder (patrón Policy). Las skills suben el piso; el criterio humano sube el techo.
 
 ---
 
-## Cómo reproducir el experimento
+## Qué prueban los tests (y qué previenen)
 
-### Requisitos
+Ambos enfoques comparten la misma pirámide:
 
-- Docker + Docker Compose
-- (Opcional) Java 21 y Maven, solo para compilar fuera de Docker
+| Test | Qué verifica | Qué previene |
+|---|---|---|
+| `MoneyTest` | el Value Object `Money` rechaza montos inválidos (negativos) | que entre dinero corrupto al sistema |
+| `AccountTest` | el aggregate `Account` no permite retirar más que el saldo | **saldo negativo** — el invariante central |
+| `TransferUseCaseTest` | la orquestación rechaza saldo insuficiente, cuenta inexistente, misma cuenta | transferencias inválidas que pasarían silenciosas |
+| `TransferControllerTest` / `WalletControllerTest` | la API devuelve el status correcto (200/400/404/409) | que un error se reporte como éxito |
+| `TransferConcurrencyTest` | N hilos transfiriendo a la vez no rompen la conservación | **lost update** — plata creada o perdida bajo concurrencia |
 
-### Paso a paso
+El test de concurrencia es el corazón: arranca varios hilos sobre la misma cuenta y
+verifica que el dinero total no cambie. Es la versión unitaria del stress test de k6.
+
+---
+
+## Cómo ejecutarlo
 
 ```bash
-# 1. Levantar PostgreSQL 16 + las dos aplicaciones
-docker compose up -d --build
+docker compose up -d --build          # vibecoder :8098, architect :8099
 
-# 2. Esperar a que ambas apps arranquen (~20-30s la primera vez)
-docker compose logs -f app-naive app-architect
+# tests
+cd vibecoder-approach && mvn test     # 36
+cd ../architect-approach && mvn test  # 30
 
-# 3. Stress test contra el enfoque NAIVE (esperado: saldo final != 0)
-docker run --rm --network host -i grafana/k6 run - \
-  -e BASE_URL=http://localhost:8080 \
-  < load-tests/stress-test.js
-
-# 4. Stress test contra el enfoque ARCHITECT (esperado: saldo final = 0)
-docker run --rm --network host -i grafana/k6 run - \
-  -e BASE_URL=http://localhost:8081 \
-  < load-tests/stress-test.js
+# carga (conservación de dinero)
+docker run --rm --network host -v $(pwd)/load-tests:/tests grafana/k6 run \
+  -e BASE_URL=http://localhost:8098 /tests/stress-test.js
 ```
-
-Cada corrida reinicia el saldo a 1000 llamando a `POST /admin/seed`, así que se puede
-repetir cuantas veces se quiera.
-
-### Endpoints expuestos
-
-| Método | Ruta                  | Descripción                                   |
-|--------|-----------------------|-----------------------------------------------|
-| POST   | `/admin/seed`         | Resetea la cuenta 1 a saldo 1000              |
-| POST   | `/cuentas/{id}/retiro`| Body `{"monto": 1}` → retira de la cuenta     |
-| GET    | `/cuentas/{id}`       | Devuelve `{"id":1,"saldo":...}`               |
-
-- Naive app: `http://localhost:8080`
-- Architect app: `http://localhost:8081`
 
 ---
 
-## Qué demuestra cada enfoque
+## Nota de honestidad
 
-### `ai-default-approach` (lo que genera una IA por defecto)
+Ambas implementaciones fueron generadas por IA (GLM 5.2) en sesiones separadas, con las
+mismas skills disponibles, en directorios de nombre neutro. El autor es un vibecoder con
+conocimiento teórico de DDD: no escribió el código Java. Aportó el criterio — qué
+conceptos nombrar — y antes, haber destilado esos conceptos en las skills.
 
-```java
-@Transactional
-public void retirar(Long id, Double monto) {
-    Cuenta c = repo.findById(id).orElseThrow();
-    if (c.getSaldo() < monto) throw new SaldoInsuficienteException(id);
-    c.setSaldo(c.getSaldo() - monto);
-    repo.save(c);
-}
-```
+## Stack
 
-Parece correcto. Pasa todos los tests unitarios. **Pero**: sin `@Version`, Hibernate emite
-`UPDATE cuenta SET saldo=? WHERE id=?` sin verificar si el registro cambió desde que se leyó.
-Bajo la isolación por defecto de PostgreSQL (READ COMMITTED), dos transacciones leen el mismo
-saldo, computan sobre un valor ya obsoleto, y la segunda **pisa** a la primera. Resultado:
-retiros que se evaporan en silencio. El sistema reporta 1000 éxitos y pierde cientos de euros.
-
-### `architect-approach` (diseño consciente con DDD)
-
-```java
-public final class CuentaBancaria {            // Aggregate Root inmutable
-    public CuentaBancaria retirar(Dinero monto) {
-        if (!saldo.mayorOIgual(monto)) throw new SaldoInsuficienteException(...);
-        return new CuentaBancaria(id, titular, saldo.restar(monto), version);
-    }
-}
-```
-
-- **`Dinero`** es un `record` inmutable con escala fija de 2 decimales (no `Double`, que
-  pierde precisión en cálculos monetarios).
-- **`CuentaBancaria`** protege sus invariantes: no se puede construir un estado inválido.
-- La infraestructura mapea a una entidad JPA con `@Version`, de modo que Hibernate emite
-  `UPDATE ... WHERE id=? AND version=?`. Si otra transacción ganó, `0` filas afectadas →
-  `OptimisticLockingFailureException`.
-- El `GlobalExceptionHandler` traduce esa excepción a **HTTP 409 Conflict**.
-- El cliente (`k6`) reintenta de forma transparente. El resultado: 1000 retiros exitosos,
-  saldo final exactamente `0`, y una columna `reintentos_409` que **evidencia** cuántas veces
-  el sistema detectó y resolvió la contención.
-
----
-
-## Lecciones
-
-1. **"Compila y pasa los tests" no significa "es correcto".** Los bugs de concurrencia no
-   aparecen en tests secuenciales. Se necesitan pruebas de carga reales para exponerlos.
-2. **Los objetos de valor inmutables evitan categorías enteras de bugs.** `Double` para
-   dinero es un defecto de nacimiento; `BigDecimal` con escala fija, no.
-3. **El Aggregate Root existe para proteger invariantes.** Sacar dinero de una cuenta no es
-   "updatear un campo"; es una transición de estado que el dominio debe validar.
-4. **El bloqueo optimista no oculta la contención: la hace explícita.** Un `409` es
-   información. Un `200` con saldo incorrecto es una mentira silenciosa.
-5. **La diferencia entre los dos enfoques no es de líneas de código: es de modelo.** La IA
-   puede escribir las mismas líneas; lo que cambia es saber **qué** pedirle.
-
----
-
-## Licencia
-
-MIT. Usalo, forkealo, enseñalo.
+Java 21 · Spring Boot 3.x (Web + Data JPA) · PostgreSQL 16 · Docker Compose · k6 · JUnit 5 + Mockito + H2
